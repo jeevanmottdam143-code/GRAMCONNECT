@@ -2,6 +2,9 @@
 import Complaint from "../models/Complaint.js";
 import User from "../models/User.js";
 import cloudinary from "../config/cloudinary.js";
+import { deadlineForRole } from "../utils/settings.js";
+import { notify } from "../utils/notify.js";
+import { getSettings } from "../utils/settings.js";
 
 // Remove uploaded Cloudinary files if complaint creation fails
 const cleanupAttachments = async (attachments = []) => {
@@ -98,6 +101,7 @@ export const createComplaint = async (req, res) => {
 
       assignedTo: wardMember?._id || null,
       assignedRole: "WARD_MEMBER",
+      deadlineAt: await deadlineForRole("WARD_MEMBER"),
 
       history: [
         {
@@ -113,6 +117,22 @@ export const createComplaint = async (req, res) => {
           changedAt: new Date()
         }
       ]
+    });
+
+    if (wardMember) {
+      await notify(wardMember._id, {
+        event: "NEW_COMPLAINT",
+        type: "COMPLAINT",
+        complaintId: complaint.complaintId,
+        message: `New complaint ${complaint.complaintId} (${category}) needs your verification.`
+      });
+    }
+
+    await notify(req.user._id, {
+      event: "COMPLAINT_RECEIVED",
+      type: "COMPLAINT",
+      complaintId: complaint.complaintId,
+      message: `Your complaint ${complaint.complaintId} was submitted successfully.`
     });
 
     return res.status(201).json({
@@ -143,6 +163,8 @@ export const getComplaints = async (req, res) => {
     const complaints = await Complaint.find()
       .populate("citizen", "fullName email mobileNumber")
       .populate("assignedTo", "fullName role department")
+      .populate("history.fromUser", "fullName role")
+      .populate("history.toUser", "fullName role")
       .sort({ createdAt: -1 });
 
     return res.status(200).json({
@@ -169,6 +191,8 @@ export const getMyComplaints = async (req, res) => {
       citizen: req.user._id
     })
       .populate("assignedTo", "fullName role department")
+      .populate("history.fromUser", "fullName role")
+      .populate("history.toUser", "fullName role")
       .sort({ createdAt: -1 });
 
     return res.status(200).json({

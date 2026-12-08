@@ -227,6 +227,13 @@ const complaintSchema = new mongoose.Schema(
     verifiedAt: {
       type: Date,
       default: null
+    },
+
+    // Citizen feedback after resolution
+    feedback: {
+      rating: { type: Number, min: 1, max: 5, default: null },
+      comment: { type: String, default: "", maxlength: 1000 },
+      submittedAt: { type: Date, default: null }
     }
   },
   { timestamps: true }

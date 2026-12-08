@@ -7,7 +7,8 @@ import multer from "multer";
 
 import authRoutes from "./routes/authRoutes.js";
 import adminRoutes from "./routes/adminRoutes.js";
-import taskRoutes from "./routes/taskRoutes.js";
+import notificationRoutes from "./routes/notificationRoutes.js";
+import { publicStats } from "./controllers/adminController.js";
 import complaintRoutes from "./routes/complaintRoutes.js";
 
 const app = express();
@@ -16,7 +17,8 @@ const app = express();
 app.use(helmet());
 const allowedOrigins = [
   "http://localhost:5173",
-  "https://gramconnect-5.onrender.com"
+  "https://gramconnect-5.onrender.com",
+  ...(process.env.CLIENT_URL ? process.env.CLIENT_URL.split(",").map((u) => u.trim()) : [])
 ];
 
 app.use(
@@ -57,7 +59,8 @@ app.get("/api/health", (req, res) => {
 // Routes
 app.use("/api/auth", authRoutes);
 app.use("/api/admin", adminRoutes);
-app.use("/api/tasks", taskRoutes);
+app.use("/api/notifications", notificationRoutes);
+app.get("/api/public/stats", publicStats);
 app.use("/api/complaints", complaintRoutes);
 
 // Unknown API route

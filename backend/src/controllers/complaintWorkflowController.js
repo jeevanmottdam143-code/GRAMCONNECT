@@ -2,6 +2,8 @@
 import Complaint from "../models/Complaint.js";
 import User from "../models/User.js";
 import mongoose from "mongoose";
+import { deadlineForRole } from "../utils/settings.js";
+import { notify } from "../utils/notify.js";
 
 // ==========================================
 // CATEGORY -> DEPARTMENT MAPPING
@@ -253,7 +255,22 @@ export const forwardComplaint = async (req, res) => {
       changedAt: now
     });
 
+    complaint.deadlineAt = await deadlineForRole(targetUser.role, now);
+
     await complaint.save();
+
+    await notify(targetUser._id, {
+      event: "COMPLAINT_FORWARDED_TO_YOU",
+      type: "COMPLAINT",
+      complaintId: complaint.complaintId,
+      message: `Complaint ${complaint.complaintId} was forwarded to you.`
+    });
+    await notify(complaint.citizen, {
+      event: "COMPLAINT_FORWARDED",
+      type: "COMPLAINT",
+      complaintId: complaint.complaintId,
+      message: `Your complaint ${complaint.complaintId} was forwarded to the next authority.`
+    });
 
     return res.status(200).json({
       success: true,
@@ -346,6 +363,13 @@ export const updateComplaintProgress = async (req, res) => {
 
     await complaint.save();
 
+    await notify(complaint.citizen, {
+      event: "WORK_STARTED",
+      type: "COMPLAINT",
+      complaintId: complaint.complaintId,
+      message: `Work is in progress on your complaint ${complaint.complaintId}.`
+    });
+
     return res.status(200).json({
       success: true,
       message: "Complaint progress updated successfully",
@@ -420,6 +444,7 @@ export const resolveComplaint = async (req, res) => {
     complaint.resolutionRemarks = resolutionRemarks.trim();
     complaint.resolutionEvidence = resolutionEvidence || "";
     complaint.resolvedAt = now;
+    complaint.deadlineAt = null;
 
     complaint.history.push({
       action: "COMPLAINT_RESOLVED",
@@ -435,6 +460,13 @@ export const resolveComplaint = async (req, res) => {
 
     await complaint.save();
 
+    await notify(complaint.citizen, {
+      event: "COMPLAINT_RESOLVED",
+      type: "COMPLAINT",
+      complaintId: complaint.complaintId,
+      message: `Your complaint ${complaint.complaintId} was resolved. Please share your feedback.`
+    });
+
     return res.status(200).json({
       success: true,
       message: "Complaint resolved successfully",
@@ -447,5 +479,189 @@ export const resolveComplaint = async (req, res) => {
       success: false,
       message: "Failed to resolve complaint"
     });
+  }
+};
+
+
+// ==========================================
+// WARD MEMBER / PANCHAYAT: REJECT COMPLAINT
+// ==========================================
+
+export const rejectComplaint = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { remarks } = req.body;
+
+    if (!validId(id)) {
+      return res.status(400).json({ success: false, message: "Invalid complaint ID" });
+    }
+
+    if (!remarks?.trim()) {
+      return res.status(400).json({ success: false, message: "Rejection reason is required" });
+    }
+
+    const complaint = await Complaint.findById(id);
+
+    if (!complaint) {
+      return res.status(404).json({ success: false, message: "Complaint not found" });
+    }
+
+    if (String(complaint.assignedTo) !== String(req.user._id)) {
+      return res.status(403).json({ success: false, message: "This complaint is not assigned to you" });
+    }
+
+    if (isClosed(complaint.status)) {
+      return res.status(400).json({ success: false, message: "This complaint is already closed" });
+    }
+
+    complaint.status = "REJECTED";
+    complaint.deadlineAt = null;
+    complaint.history.push({
+      action: "COMPLAINT_REJECTED",
+      fromRole: req.user.role,
+      toRole: "CITIZEN",
+      fromUser: req.user._id,
+      toUser: complaint.citizen,
+      remarks: remarks.trim(),
+      changedBy: req.user._id,
+      changedAt: new Date()
+    });
+
+    await complaint.save();
+
+    await notify(complaint.citizen, {
+      event: "COMPLAINT_REJECTED",
+      type: "COMPLAINT",
+      complaintId: complaint.complaintId,
+      message: `Your complaint ${complaint.complaintId} was rejected: ${remarks.trim()}`
+    });
+
+    return res.status(200).json({ success: true, message: "Complaint rejected", complaint });
+  } catch (error) {
+    console.error("Reject Complaint Error:", error);
+    return res.status(500).json({ success: false, message: "Failed to reject complaint" });
+  }
+};
+
+// ==========================================
+// CITIZEN: FEEDBACK AFTER RESOLUTION
+// ==========================================
+
+export const submitFeedback = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const rating = Number(req.body.rating);
+    const comment = String(req.body.comment || "").trim().slice(0, 1000);
+
+    if (!validId(id)) {
+      return res.status(400).json({ success: false, message: "Invalid complaint ID" });
+    }
+
+    if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
+      return res.status(400).json({ success: false, message: "Rating must be between 1 and 5" });
+    }
+
+    const complaint = await Complaint.findById(id);
+
+    if (!complaint || String(complaint.citizen) !== String(req.user._id)) {
+      return res.status(404).json({ success: false, message: "Complaint not found" });
+    }
+
+    if (complaint.status !== "RESOLVED") {
+      return res.status(400).json({ success: false, message: "Feedback is possible only after resolution" });
+    }
+
+    if (complaint.feedback?.rating) {
+      return res.status(400).json({ success: false, message: "Feedback was already submitted" });
+    }
+
+    complaint.feedback = { rating, comment, submittedAt: new Date() };
+    complaint.history.push({
+      action: "FEEDBACK_SUBMITTED",
+      fromRole: "CITIZEN",
+      toRole: "",
+      fromUser: req.user._id,
+      remarks: `Rating ${rating}/5${comment ? " - " + comment : ""}`,
+      changedBy: req.user._id,
+      changedAt: new Date()
+    });
+    await complaint.save();
+
+    return res.status(200).json({ success: true, message: "Thank you for your feedback", complaint });
+  } catch (error) {
+    console.error("Feedback Error:", error);
+    return res.status(500).json({ success: false, message: "Failed to save feedback" });
+  }
+};
+
+// ==========================================
+// PUBLIC: TRACK COMPLAINT BY ID (limited fields)
+// ==========================================
+
+export const trackComplaint = async (req, res) => {
+  try {
+    const complaintId = String(req.params.complaintId || "").trim().toUpperCase();
+
+    if (!/^GC\d{4,12}$/.test(complaintId)) {
+      return res.status(400).json({ success: false, message: "Invalid complaint ID format" });
+    }
+
+    const complaint = await Complaint.findOne({ complaintId });
+
+    if (!complaint) {
+      return res.status(404).json({ success: false, message: "Complaint not found" });
+    }
+
+    // No personal data is exposed publicly
+    return res.status(200).json({
+      success: true,
+      complaint: {
+        complaintId: complaint.complaintId,
+        category: complaint.category,
+        status: complaint.status,
+        assignedRole: complaint.assignedRole,
+        department: complaint.department,
+        createdAt: complaint.createdAt,
+        deadlineAt: complaint.deadlineAt,
+        resolvedAt: complaint.resolvedAt,
+        history: complaint.history.map((h) => ({
+          action: h.action,
+          fromRole: h.fromRole,
+          toRole: h.toRole,
+          changedAt: h.changedAt
+        }))
+      }
+    });
+  } catch (error) {
+    console.error("Track Complaint Error:", error);
+    return res.status(500).json({ success: false, message: "Failed to track complaint" });
+  }
+};
+
+
+// ==========================================
+// OFFICIALS: COMPLAINTS I HAVE ACTED ON (history)
+// ==========================================
+
+export const getHandledComplaints = async (req, res) => {
+  try {
+    const complaints = await Complaint.find({
+      $or: [
+        { "history.fromUser": req.user._id },
+        { "history.changedBy": req.user._id }
+      ]
+    })
+      .populate("citizen", "fullName email mobileNumber")
+      .populate("assignedTo", "fullName role department")
+      .populate("history.changedBy", "fullName role")
+      .populate("history.fromUser", "fullName role")
+      .populate("history.toUser", "fullName role")
+      .sort({ updatedAt: -1 })
+      .limit(300);
+
+    return res.status(200).json({ success: true, count: complaints.length, complaints });
+  } catch (error) {
+    console.error("Handled Complaints Error:", error);
+    return res.status(500).json({ success: false, message: "Failed to load complaint history" });
   }
 };

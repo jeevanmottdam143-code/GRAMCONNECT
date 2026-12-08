@@ -12,7 +12,11 @@ import {
   getForwardTargets,
   forwardComplaint,
   updateComplaintProgress,
-  resolveComplaint
+  resolveComplaint,
+  rejectComplaint,
+  submitFeedback,
+  trackComplaint,
+  getHandledComplaints
 } from "../controllers/complaintWorkflowController.js";
 
 import {
@@ -27,7 +31,10 @@ import {
 
 const router = express.Router();
 
-// All complaint routes require authentication
+// Public complaint tracking (limited, non-personal fields)
+router.get("/track/:complaintId", trackComplaint);
+
+// All other complaint routes require authentication
 router.use(protect);
 
 // ======================================
@@ -50,6 +57,13 @@ router.get(
   getMyComplaints
 );
 
+// Citizen feedback after resolution
+router.patch(
+  "/:id/feedback",
+  allowRoles("CITIZEN"),
+  submitFeedback
+);
+
 // ======================================
 // OFFICIAL DASHBOARD
 // ======================================
@@ -63,6 +77,17 @@ router.get(
     "DEPARTMENT_OFFICER"
   ),
   getComplaintInbox
+);
+
+router.get(
+  "/history",
+  allowRoles(
+    "WARD_MEMBER",
+    "PANCHAYAT_SECRETARY",
+    "SARPANCH",
+    "DEPARTMENT_OFFICER"
+  ),
+  getHandledComplaints
 );
 
 router.get(
@@ -83,6 +108,16 @@ router.patch(
     "SARPANCH"
   ),
   forwardComplaint
+);
+
+router.patch(
+  "/:id/reject",
+  allowRoles(
+    "WARD_MEMBER",
+    "PANCHAYAT_SECRETARY",
+    "SARPANCH"
+  ),
+  rejectComplaint
 );
 
 router.patch(

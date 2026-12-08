@@ -2,6 +2,7 @@ import "dotenv/config";
 import app from "./src/app.js";
 import connectDB from "./src/config/db.js";
 import { seedSuperAdmin } from "./src/utils/seedSuperAdmin.js";
+import { startEscalationScheduler } from "./src/services/escalation.js";
 
 const PORT = process.env.PORT || 5000;
 
@@ -11,6 +12,9 @@ try {
 
   // Create initial Super Admin if not available
   await seedSuperAdmin();
+
+  // Automatic escalation of overdue complaints
+  startEscalationScheduler();
 
   // Start API server
   app.listen(PORT, () => {
